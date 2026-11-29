@@ -412,6 +412,14 @@ async function extractImageDocumentToBuffer(documentId, html, startPage = null, 
   };
 }
 
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
 // ─── Hybrid Document → PDF Buffer (Puppeteer) ────────
 async function extractHybridDocumentToBuffer(documentId, browserPath, startPage = null, endPage = null, html = null) {
   // Create isolated, unique temporary profile directory per extraction session (prevents SingletonLock collision)
@@ -452,6 +460,18 @@ async function extractHybridDocumentToBuffer(documentId, browserPath, startPage 
     });
 
     const page = await browser.newPage();
+    // Prevent popup/target="_blank" tabs from stealing focus and freezing headless screenshots
+    browser.on('targetcreated', async (target) => {
+      try {
+        if (target.type() === 'page') {
+          const popup = await target.page();
+          if (popup && popup !== page) {
+            await popup.close().catch(() => {});
+            await page.bringToFront().catch(() => {});
+          }
+        }
+      } catch {}
+    });
     await page.setViewport({ width: 1200, height: 1800, deviceScaleFactor: scaleFactor });
 
     // Stealth evasion: mask navigator.webdriver and mock chrome environment
@@ -574,19 +594,33 @@ async function extractHybridDocumentToBuffer(documentId, browserPath, startPage 
       }
     }
 
-    // Click Fullscreen button to switch to clean, borderless reader layout without website headers/sidebars
+    // Click Fullscreen button ONLY on main document pages (embed view is already borderless
+    // and its fullscreen control is an <a target="_blank"> link that opens a background-stealing tab)
     try {
-      await page.evaluate(() => {
-        const fsBtn =
-          document.querySelector('button[aria-label="Fullscreen" i]') ||
-          document.querySelector('[aria-label*="fullscreen" i]') ||
-          document.querySelector('button.fullscreen_btn, .fullscreen_btn') ||
-          document.querySelector('button[title*="fullscreen" i]');
+      const clickedFs = await page.evaluate(() => {
+        const isMainDocPage =
+          window.location.href.startsWith('http') && !window.location.pathname.includes('/embeds/');
+        if (!isMainDocPage) return false;
+
+        const candidates = [
+          document.querySelector('button[aria-label="Fullscreen" i]'),
+          document.querySelector('button[aria-label*="fullscreen" i]'),
+          document.querySelector('button.fullscreen_btn'),
+          document.querySelector('button[title*="fullscreen" i]'),
+        ];
+        const fsBtn = candidates.find(
+          (el) => el && el.tagName === 'BUTTON' && !el.closest('a') && !el.hasAttribute('href')
+        );
         if (fsBtn) {
           fsBtn.click();
+          return true;
         }
+        return false;
       });
-      await new Promise((r) => setTimeout(r, 600));
+      if (clickedFs) {
+        await page.bringToFront().catch(() => {});
+        await new Promise((r) => setTimeout(r, 600));
+      }
     } catch (fsErr) {
       console.warn(`[Extractor] Fullscreen trigger note: ${fsErr.message}`);
     }
@@ -768,7 +802,11 @@ async function extractHybridDocumentToBuffer(documentId, browserPath, startPage 
               const target = outer || el;
               if (target) target.scrollIntoView({ behavior: 'instant', block: 'center' });
             }, p);
-            imgBuf = await targetEl.screenshot({ type: 'jpeg', quality: 90, captureBeyondViewport: false });
+            imgBuf = await withTimeout(
+              targetEl.screenshot({ type: 'jpeg', quality: 90, captureBeyondViewport: false }),
+              15000,
+              `Element screenshot on page ${p}`
+            );
           } catch (elErr) {
             console.warn(`[Extractor] Direct element screenshot on page ${p} failed: ${elErr.message}, trying viewport fallback...`);
           }
@@ -793,17 +831,21 @@ async function extractHybridDocumentToBuffer(documentId, browserPath, startPage 
               }, p);
 
               if (rect && rect.width > 0 && rect.height > 0) {
-                imgBuf = await page.screenshot({
-                  type: 'jpeg',
-                  quality: 85,
-                  captureBeyondViewport: false,
-                  clip: {
-                    x: Math.round(rect.x),
-                    y: Math.round(rect.y),
-                    width: Math.round(rect.width),
-                    height: Math.round(rect.height),
-                  },
-                });
+                imgBuf = await withTimeout(
+                  page.screenshot({
+                    type: 'jpeg',
+                    quality: 85,
+                    captureBeyondViewport: false,
+                    clip: {
+                      x: Math.round(rect.x),
+                      y: Math.round(rect.y),
+                      width: Math.round(rect.width),
+                      height: Math.round(rect.height),
+                    },
+                  }),
+                  15000,
+                  `Viewport screenshot on page ${p}`
+                );
               }
             } catch (vpErr) {
               console.warn(`[Extractor] Viewport fallback on page ${p} failed: ${vpErr.message}`);
