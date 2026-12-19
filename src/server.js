@@ -4,7 +4,12 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
-const { extractToPdfBuffer, inspectDocumentInfo } = require('./extractor');
+const {
+  extractToPdfBuffer,
+  inspectDocumentInfo,
+  getBrowserExecutablePath,
+  cleanupAllBrowsers,
+} = require('./extractor');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -61,8 +66,8 @@ let currentJobInfo = null;
 
 // ─── Health check (public, no auth) ─────────────────
 app.get('/health', (req, res) => {
-  const fs = require('fs');
   const os = require('os');
+  const detectedChrome = getBrowserExecutablePath();
   res.json({
     status: 'ok',
     busy: isExtracting,
@@ -72,8 +77,8 @@ app.get('/health', (req, res) => {
     uptime: Math.round(process.uptime()),
     user: os.userInfo ? os.userInfo().username : 'unknown',
     home: process.env.HOME,
-    chromePath: process.env.CHROME_PATH,
-    chromeExists: fs.existsSync('/usr/bin/google-chrome-stable'),
+    chromePath: process.env.CHROME_PATH || detectedChrome,
+    chromeExists: Boolean(detectedChrome),
   });
 });
 
@@ -194,13 +199,39 @@ app.use((err, req, res, next) => {
 });
 
 // ─── Start ───────────────────────────────────────────
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`\n👌🏿 Scribdly Worker running on port ${PORT}`);
   console.log(`   Replica ID: ${REPLICA_ID}`);
   console.log(`   Worker ID: ${process.env.WORKER_ID || 'scribdly-worker'}`);
-  console.log(`   Chrome:    ${process.env.CHROME_PATH || 'auto-detect'}`);
+  console.log(`   Chrome:    ${getBrowserExecutablePath() || 'NOT FOUND'}`);
   console.log(`   Secret:    ${WORKER_SECRET ? '✅ set' : '❌ NOT SET — worker is unprotected!'}\n`);
 });
+
+// ─── Graceful Shutdown ───────────────────────────────
+let shuttingDown = false;
+const shutdown = async (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n${tag} ${signal} received. Shutting down gracefully...`);
+
+  const forceTimer = setTimeout(async () => {
+    console.error(`${tag} ⚠️ Forced shutdown after timeout.`);
+    await cleanupAllBrowsers().catch(() => {});
+    process.exit(1);
+  }, 10000);
+  if (forceTimer.unref) forceTimer.unref();
+
+  await cleanupAllBrowsers().catch(() => {});
+
+  server.close(() => {
+    console.log(`${tag} 🛑 HTTP server closed.`);
+    clearTimeout(forceTimer);
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 module.exports = app;
 

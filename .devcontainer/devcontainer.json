@@ -1,0 +1,35 @@
+{
+  "name": "Scribdly Extraction Worker",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": ".."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "installZsh": false,
+      "installOhMyZsh": false,
+      "upgradePackages": false
+    },
+    "ghcr.io/devcontainers/features/git:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "hostRequirements": {
+    "cpus": 2
+  },
+  "remoteUser": "node",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": {
+      "label": "Scribdly Worker API",
+      "onAutoForward": "notify"
+    }
+  },
+  "containerEnv": {
+    "PORT": "3000",
+    "CHROME_PATH": "/usr/bin/google-chrome-stable",
+    "PUPPETEER_SKIP_CHROMIUM_DOWNLOAD": "true",
+    "NODE_ENV": "production"
+  },
+  "postCreateCommand": "chmod +x .devcontainer/post-start.sh && npm install --omit=dev",
+  "postStartCommand": "bash .devcontainer/post-start.sh"
+}
